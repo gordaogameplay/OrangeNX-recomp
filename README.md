@@ -1,138 +1,90 @@
-# SwSh Recomp
+# OrangeNX-recomp
 
-A native Windows port of **Pokémon Sword** and **Pokémon Shield** (Nintendo Switch), made by **static
-recompilation**: the game's ARM64 code is translated into C and compiled for your PC, and a runtime stands in for the
-Switch (system services, NVN graphics on Vulkan, audio, controllers). **It is not an emulator.** Built on
-**[Let's Go Recomp](https://github.com/raulzrrs/letsgo-recomp)**, itself built on
-**[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai.
+**[English](#english) | [Português (PT-BR)](#português-pt-br)**
 
-> [!IMPORTANT]
-> **No game files are included.** You need your own legally obtained copy of *Pokémon Sword* or *Shield*, extracted
-> (the `exefs` and `romfs` folders). This repository does not provide the game, its keys, or instructions on how to
-> obtain them. A fan project, not affiliated with Nintendo, The Pokémon Company, Game Freak or Creatures.
+**Work in progress — but usable.** Native **Pokémon Sword 1.3.2 + DLCs** on **Orange Pi 5 Pro (RK3588S, Mali-G610 MP4)** via static recompilation (fork of `raulzrrs/swsh-recomp`, LAS Recomp base). **No game files included; you must supply your own legally owned copy.** Tested only on **Pokémon Sword 1.3.2 + DLCs** (not Shield).
 
-> [!NOTE]
-> **Work in progress.** Tested with *Sword* 1.3.2 and its Expansion Pass on one PC; *Shield* has **not been tested**
-> yet, and the game hasn't been played from start to finish on this port. Bug reports, fixes and test results from
-> other PCs are very welcome ([CONTRIBUTING.md](CONTRIBUTING.md)).
+**Em andamento — mas já é utilizável.** `Pokémon Sword 1.3.2 + DLCs` nativo no **Orange Pi 5 Pro (RK3588S, Mali-G610 MP4)** por recompilação estática. **Sem arquivos de jogo; traga sua própria cópia legal.** Testado só com **Pokémon Sword 1.3.2 + DLCs** (não Shield).
 
-<table>
-<tr>
-<td><img src="docs/shots/title.jpg" alt="Title screen"></td>
-<td><img src="docs/shots/wild-area.jpg" alt="The Wild Area in the rain, on the bike"></td>
-</tr>
-<tr>
-<td><img src="docs/shots/battle.jpg" alt="A wild battle"></td>
-<td><img src="docs/shots/town.jpg" alt="A town's Pokémon Center"></td>
-</tr>
-</table>
+---
 
-*Rendered by this port at 2560x1440 (not Switch captures).*
+## English
 
-## Features
+### Status
+Work in progress, **already usable**. Playable overworld at **1080p fullscreen KMSDRM**, **no visual glitches** on the `libmali` driver, audio-capable, controller (PS4) working. **Not "60 FPS guaranteed":** on this hardware it's **~28-30 FPS at 1080p** (GPU-bound, per-draw cost), with `LARECOMP_FPS=35` as margin; **30 FPS at 720p** reached; no resolution upscaling tricks beyond FSR3+SMAA. Code-level renderer optimization toward 30/60 is ongoing. Honestly verified **numerically + on-screen**, not every frame audited.
 
-- Native code; any internal resolution (2560x1440 and up, supersampled on smaller screens), any window size,
-  fullscreen
-- **SMAA** anti-aliasing, **16x** anisotropic filtering, **FSR 1** to render below the window size
-- The game's **30 fps**, or **60 fps** for the whole game (like the community's 60 fps patch; experimental)
-- Keyboard and any controller (Nintendo or Xbox button layout), keys rebindable
-- Brightness, contrast and saturation; several **mods** at once (romfs, as LayeredFS: translations, textures)
-- The **Expansion Pass** (The Isle of Armor, The Crown Tundra) from your own DLC data
-- Every shader of the game prepared for your GPU on the first start, then kept on disk; the vertex data of static models
-  kept in video memory
+### Hardware used
+- **Orange Pi 5 Pro**: **Rockchip RK3588S**, **Mali-G610 MP4 (Valhall)**, 8GB RAM (also ~4GB tested). 
+- CPU pinned to the **4 strong Cortex-A76** cores (`taskset -c 4-7`; not the A55 little cores). 
+- **HDMI 1080p** (tested 1920x1080 + 1280x720 on 1920x1200 HDMI; DP not tested). **PS4 controller** (`gamepad`, `LARECOMP_NO_USER_INPUT=0`). No keyboard/mouse required. 
+- **Bundled driver**: `driver/mali-g29p1` — **Mali-G610 `libMaliVulkan.so.1` + `libmali.so` + `mali.json`, Vulkan 1.4.305** + `libmali_wrapper`, **proprietary ARM Mali binary**; plus `libmali-valhall-g610-g24p0-x11-wayland-gbm_1.9-5+...arm64.deb`. **MaliSX2** (`libvulkan_malisx2.so`, open-source Panfrost, Mesa) also tested/compared. **Not included game content.**
 
-Measured on a Core i5-14600KF with an RTX 3080 at 2560x1440 (the reports are in
-[docs/engineering](docs/engineering/README.md)): the open world and towns hold **60 fps** once their shaders are built,
-with room to spare (75-100 fps when measured without the cap; the game itself runs at 30 or 60, its speed is tied to
-the frame rate).
+### What was tested (and what wasn't)
+- **Tested game:** `Pokémon Sword 1.3.2 + DLCs`. **Only this** — **not** Shield, not other versions.
+- **Tested rendering:** `libmali` KMSDRM fullscreen (no glitch + life); MaliSX2 KMSDRM (glitch); `libmali` X11 + `libmali_wrapper` (windowed, no life); **720p/1080p**; `SMAA`+`FSR3`, `TAA`, `DLAA`(=TAA on non-RTX), `aniso 8/16`; `LARECOMP_FPS 30/35/60`; `FPS60`. **`aa=dlaa` not recommended on Mali** (needs RTX/NVIDIA).
+- **A/B tested** (`LARECOMP_CHAIN` instrumentation, `scripts/ab-chain.sh`): full chain **Maxwell→SPIR-V→Vulkan→G610→HDMI**, MaliSX2 vs libmali; `nvnSyncWait→rt_drain+renderer_flush`.
+- **My change:** `nvnSyncWait` (`objects.c`): `rt_drain()+renderer_flush()` default; `LARECOMP_SYNC_FLUSH=0` restores; + `LARECOMP_CHAIN`.
+- **NOT tested / known limits:** **Wayland** (no compositor; `weston` can't install on Panfork Mesa; use KMSDRM); other SoCs/distros; `Shield`; pure `1.9-5` deb as system driver (`dpkg -i`) — **actual tested driver is `/opt/mali-g29p1` g29p1**; blob X11-windowed (no life); **no game files / shader cache / logs shipped.**
 
-## Launcher
+### Linux tested
+- **Tested (Pi):** Orange Pi 5 Pro image **`orange-pi-6.1-rk35xx`** (6.1 rk35xx kernel), **Panfork Mesa `23.0.5-0ubuntu1~panfork`**, `lightdm` XFCE **X11** **and** **KMSDRM**, Armbian/Ubuntu-22.04-style; `pipewire`; `libmali-valhall-g610-g24p0-wayland-gbm 1.9-1` + `/opt/mali-g29p1` + `libmali_wrapper`; `rustc nightly` (for building **MaliSX2**, not required for `libmali`). 
+- **Tested (host):** **CachyOS** (build/fork/packaging). 
+- **Not tested:** **Wayland**, `weston`, other distros (`Arch`/`Fedora`/`Debian`/`Ubuntu` non-Orange), `RK3588` (non-S), other GPU, `nvngx`/RTX paths, `dpkg -i` system install of the newer `.deb`, macOS/Windows targets for this Mali path.
 
-The start screen and the in-game settings (**F12**) are Let's Go Recomp 0.6.0's, in Sword's colours, with the options
-this port has:
+### How to use
+1. **Build swsh-recomp** on aarch64 Linux (`make -j`, `SHADERC=-lshaderc_shared`, `DEPS=...`; needs SDL3, Vulkan, shaderc; `make gen` from **your own** Sword 1.3.2+DLCs dump; **nothing on /tmp**). 
+2. Supply **your own** legally owned `Pokémon Sword 1.3.2` + DLCs; put extracted romfs/exefs where swsh-recomp expects (see upstream `docs/`). **No game, keys, `extracted/`, `generated/`, shader cache, or logs are included.** 
+3. **`scripts/run-orangepi.sh`** (one instance; `lightdm` stopped + restored; `taskset -c 4-7`; uses **bundled `driver/mali-g29p1`** `VK_ICD_FILENAMES`; `SDL_VIDEODRIVER=kmsdrm`; `LARECOMP_WINDOW=1920x1080`; `LARECOMP_FPS=35`; `LARECOMP_FPS60=0`; `LARECOMP_SYNC_FLUSH=0`; `LARECOMP_VK_SUBS=128`; `LARECOMP_PASS_SKIP_BARRIER=1`; `LARECOMP_VK_UBO_DIRECT=1`; `LARECOMP_VK_PASS_RESTART=1`; `LARECOMP_NVN_BARRIER=0`; `LARECOMP_VK_OPT=1`; `LARECOMP_RENDER_THREAD=1`; `aa=smaa`+`upscaler=fsr3`+`aniso=8` via settings). 
+4. **Fullscreen always.** **One `lasrecomp` only; never two; no debugger (`gdb`) on a live instance.** PS4 walks. Keep save. 
 
-<table>
-<tr>
-<td><img src="docs/images/launcher-game.png" alt="Game page"></td>
-<td><img src="docs/images/launcher-graphics.png" alt="Graphics page"></td>
-<td><img src="docs/images/launcher-image.png" alt="Image and sound page"></td>
-</tr>
-</table>
+### Settings (quality) used
+720p/1080p; `render_height`; **`aa=smaa`**, `upscaler=fsr3`, `aniso=8`, `shadow_res`; `LARECOMP_FPS=35`, `LARECOMP_FPS60=0`, `LARECOMP_SYNC_FLUSH=0`, `LARECOMP_VK_SUBS=128`, `LARECOMP_PASS_SKIP_BARRIER=1`, `LARECOMP_VK_UBO_DIRECT=1`, `LARECOMP_VK_PASS_RESTART=1`, `LARECOMP_NVN_BARRIER=0`, `LARECOMP_VK_OPT=1`, `LARECOMP_RENDER_THREAD=1`. 
 
-![The F12 settings in the game](docs/images/f12-menu.png)
+### Changes vs upstream
+`nvnSyncWait` fix; `LARECOMP_CHAIN`; `nvnSyncWait`/`nvnQueuePresentTexture` notes; kmsdrm `libmali` fullscreen packaging + bundled driver + `scripts/run-orangepi.sh`; **`nvnSyncWait` recompile on Pi.** 
 
-## Requirements
+### Copyright / legal
+- **No `Pokémon` game, ROM, `romfs`, `exefs`, keys, `extracted`, `generated`, shader cache, or debug logs.** **Sword 1.3.2 + DLCs must be yours.** 
+- Upstream swsh-recomp license preserved; **bundled Mali driver is proprietary ARM binary** (not relicensed here; check ARM Mali terms) / MaliSX2 Mesa (if used). **"Pokémon"/"Sword" are Nintendo/Creatures/GAME FREAK trademarks.** 
 
-| | |
-|---|---|
-| OS | Windows 10 or 11, 64-bit |
-| CPU | x86-64 with AVX2, FMA and BMI2 (Intel Haswell / AMD Zen or newer) |
-| GPU | Vulkan 1.3 |
-| RAM | about 5 GB while playing |
-| Disk | about 18 GB free (3 GB of it for the prepared shaders) |
+---
 
-## Supported games
+## Português (PT-BR)
 
-- *Pokémon Sword* **1.3.2** (with the 1.3.2 update applied to the extracted files): the most tested
-- the Expansion Pass DLC data (optional; set up by hand for now, see [Known issues](#known-issues))
-- *Pokémon Shield*: recognized, **not tested** (no dump available here)
-- `.xci` / `.nsp` files must be extracted first
+### Status
+Em andamento, **já utilizável.** Overworld jogável **1080p fullscreen KMSDRM**, **sem glitches visuais** no driver `libmali`, áudio capaz, **PS4** funcionando. **Não promete 60 FPS:** neste hardware ~**28-30 FPS em 1080p** (GPU limitado, custo por draw), `LARECOMP_FPS=35` de margem; **30 FPS em 720p** alcançado; FSR3+SMAA sem perder qualidade; otimização em código pra 30/60 segue. Verificado numericamente + na tela, sem auditar cada quadro.
 
-## How to play
+### Hardware usado
+- **Orange Pi 5 Pro**: **Rockchip RK3588S**, **Mali-G610 MP4 (Valhall)**, 8GB (4GB testado). 
+- CPU **nos 4 A76 fortes** (`taskset -c 4-7`; não os A55). **HDMI 1080p** (1080p + 720p em 1920x1200; DP não testado). **Controle PS4**, `LARECOMP_NO_USER_INPUT=0`. Sem teclado/mouse. 
+- **Driver incluído**: `driver/mali-g29p1` — `libMaliVulkan.so.1`+`libmali.so`+`mali.json`, **Vulkan 1.4.305** + `libmali_wrapper`, **binário proprietário ARM Mali**; +`.deb libmali-valhall-g610-g24p0-x11-wayland-gbm 1.9-5`. **MaliSX2** open-source testado/comparado. **Sem conteúdo de jogo.**
 
-1. Download `SwShRecomp-<version>-windows.zip` from [Releases](../../releases) and unzip it into a folder you can
-   write to (not inside Program Files).
-2. Open **`SwShRecomp.exe`** (if Windows warns, **More info** → **Run anyway**).
-3. Click **Select game folder...** and pick the folder with your extracted game (`exefs` and `romfs`).
-4. Wait while it copies the files and recompiles the game for your PC. This happens only once and takes a while
-   (about 40 minutes on a 20-thread CPU, measured on a fresh install; longer with fewer threads).
-5. Click **Play**.
+### Testado / não testado
+- **Jogo:** `Pokémon Sword 1.3.2 + DLCs`. **Só isso**; não Shield, não outras versões. 
+- **Render:** `libmali` KMSDRM fullscreen; MaliSX2; `libmali` X11; 720p/1080p; `SMAA`+`FSR3`, `TAA`, `DLAA`, `aniso 8/16`; `fps 30/35/60`, `FPS60`. **`aa=dlaa` não recomendado na Mali** (precisa RTX/NVIDIA). **A/B** `LARECOMP_CHAIN`, `ab-chain.sh`, cadeia `Maxwell→SPIR-V→Vulkan→G610→HDMI`. 
+- **Mudança:** `nvnSyncWait` + `renderer_flush`, `SYNC_FLUSH=0`, `LARECOMP_CHAIN`. 
+- **Não testado:** **Wayland** (`weston` não instala no Panfork; KMSDRM); outros SoCs/distros; Shield; `dpkg -i` da `.deb` nova (driver real testado = `/opt/mali-g29p1`); X11 com janela; **sem jogo/cache/logs.**
 
-Everything stays in that folder (settings in `larecomp.ini`, saves in `save-sword` / `save-shield`, shader caches, the
-log `lasrecomp.log`). To
-update, unzip a new release over it.
+### Sistema Linux
+- **Testado (Pi):** `orange-pi-6.1-rk35xx`, **Panfork Mesa**, `lightdm` XFCE X11 + KMSDRM, Ubuntu/Armbian 22.04, `pipewire`, `libmali...1.9-1`, `/opt/mali-g29p1`, `libmali_wrapper`, `rustc nightly`. **Host:** **CachyOS**. 
+- **Não testado:** Wayland, `weston`, outras distros, RK3588 não-S, outra GPU, `dpkg -i`, macOS/Windows nesta rota Mali.
 
-**On the first start** the game's shaders are prepared for your GPU in the background (about 6 minutes on an 8-core
-CPU; the title screen runs slower meanwhile, and the game is playable). After that a first visit to a place mostly just
-links what was prepared; what isn't in the game files is still compiled when first seen, which can hitch for a moment.
+### Como usar
+1. **Build no aarch64** (`make`, `SHADERC=-lshaderc_shared`, `DEPS`, SDL3/Vulkan/shaderc, `make gen` da **sua** cópia Sword 1.3.2+DLCs; nada em `/tmp`). 
+2. **Sua** `Pokémon Sword 1.3.2` + DLCs legal; romfs/exefs onde o swsh-recomp espera. **Sem jogo/keys/`extracted`/`generated`/cache/logs.** 
+3. **`scripts/run-orangepi.sh`** (uma instância; `lightdm` pausado+restaurado; `taskset -c4-7`; **driver `driver/mali-g29p1`** `VK_ICD_FILENAMES`; `kmsdrm`; `LARECOMP_WINDOW=1920x1080`; `LARECOMP_FPS=35`; `LARECOMP_FPS60=0`; `SYNC_FLUSH=0`; `SUBS=128`; `PASS_SKIP_BARRIER=1`; `UBO_DIRECT=1`; `PASS_RESTART=1`; `NVN_BARRIER=0`; `VK_OPT=1`; `RENDER_THREAD=1`; `aa=smaa`+`fsr3`+`aniso=8`). 
+4. **Sempre fullscreen. Uma instância; nunca 2; sem `gdb`.** PS4 anda. Save preservado. 
 
-## Known issues
+### Qualidade
+720p/1080p, `render_height`, `aa=smaa`, `upscaler=fsr3`, `aniso=8`, `shadow_res`, knobs `LARECOMP_*`. 
 
-- During the first start's shader preparation the game runs slower, and a few shaders (those not in the game files)
-  still hitch the first time they are seen
-- At 60 fps the crowd on the title screen flickers (an animation counted in frames)
-- The Expansion Pass is not set up by the launcher yet: extract each DLC's RomFS (a `keyfile.dat`) with the tool you
-  used for the game and put it in `extracted/aoc/<data id>/` (`0100abf008969001` The Isle of Armor,
-  `0100abf008969002` The Crown Tundra); the game packs it at the next start. The DLC areas come with the 1.3.x
-  update, which the game must be set up from. `.nsp` / `.nca` packages are not opened
-- Memory use grows slowly over long sessions (being investigated)
-- Only tested on an NVIDIA GPU (RTX 3080): AMD, Intel and integrated GPUs are not tested yet; reports are welcome
-- Online features (raids with other players, trades, Y-Comm) are not supported
+### Mudanças vs upstream
+`nvnSyncWait`, `LARECOMP_CHAIN`, pacote kmsdrm `libmali` + driver incluído + `run-orangepi.sh`, recompilar no Pi. 
 
-Crashes: please open an issue with `lasrecomp.log` ([CONTRIBUTING.md](CONTRIBUTING.md)). What changed in each
-release: [CHANGELOG.md](CHANGELOG.md).
+### Direitos
+Sem Pokémon/ROM/jogo/keys/`extracted`/`generated`/cache/logs. **Sword 1.3.2+DLCs sua.** licença upstream preservada; **driver Mali binário proprietário ARM** (não relicenciado; ver ARM); MaliSX2 Mesa. **Pokémon/Sword marcas Nintendo/Creatures/GAME FREAK.** 
 
-## Building from source
+---
 
-Step by step in [docs/COMPILAR-WINDOWS.md](docs/COMPILAR-WINDOWS.md) (in Portuguese). The technical documentation is
-in [docs/engineering](docs/engineering/README.md) (architecture, runtime and graphics audits, performance baseline,
-known issues, the study of how other Switch recomp ports handle shaders); how each problem was solved is in
-[docs/HISTORICO.md](docs/HISTORICO.md). The history of the Let's Go port this one grew from is kept in
-[docs/letsgo](docs/letsgo).
-
-## Credits
-
-- **[LAS Recomp](https://github.com/peiikai/LASRecomp)** by **Peiikai**: the recompiler and runtime this port is
-  built on
-- **[Let's Go Recomp](https://github.com/raulzrrs/letsgo-recomp)**: the Pokémon port this one was forked from, and its
-  0.6.0 launcher and F12 menu (the F12 menu by **Iván Serrano, [@Vancete](https://github.com/Vancete)**)
-- Techniques studied in the other Switch recomp projects (OpenSmash, mk8-recomp, SuperMarioWonderRecomp, SkyRecomp,
-  WindowSmash, HWDER, EoWRecomp): see [docs/engineering](docs/engineering/recomp-project-comparison.md)
-- Libraries: SDL 3, FFmpeg (LGPL), Dear ImGui, Vulkan Memory Allocator, shaderc, SMAA, AMD FidelityFX FSR 1, the
-  Baloo 2 font (OFL), Capstone, Unicorn, PyInstaller, Zig
-
-## License
-
-The code in this repository is under the [MIT license](LICENSE), like LAS Recomp; third-party components keep their
-own licenses. It grants no rights to the game. *Pokémon*, *Pokémon Sword* and *Pokémon Shield* are trademarks of
-their respective owners.
+### Build MaliSX2 (optional, compared; not the libmali path)
+rustup nightly + rustfmt; `ninja -C build`; clean stale `.rlib`; nothing in `/tmp`. **Not required for `libmali`.**

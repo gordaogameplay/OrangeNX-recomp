@@ -1,3 +1,4 @@
+#include "nvn/chain.h"
 // Maxwell (SM 5.x) shader binary -> Metal Shading Language, or Vulkan GLSL (key->glsl; contract in shader.h).
 //
 // The binary is an NVN header (0x30), the shader program header (SPH, 0x50; graphics stages), then
@@ -2082,6 +2083,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
 
 ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, const ShaderKey *key) {
     ShaderInfo *info = calloc(1, sizeof *info);
+    CHAIN("MAXWELL stage=%d max_size=%zu blob=%p", stage, max_size, (const void*)blob);
     info->stage = stage;
     Ctx *c = calloc(1, sizeof *c);
     c->info = info;

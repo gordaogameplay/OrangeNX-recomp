@@ -1,6 +1,9 @@
+#include "nvn/chain.h"
 // Executes recorded NVN command lists with Vulkan (port of renderer.m; same structure, same behaviour).
 #include <SDL3/SDL_cpuinfo.h>
+#if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
+#endif
 #include <SDL3/SDL_timer.h>
 #include <float.h>
 #include <math.h>
@@ -22,6 +25,7 @@
 static uint64_t g_draws_total;  // (never reset: LARECOMP_COUNTER_LOG)
 static void watch_tex(NvnTexture *t, const char *what, const NvnTexture *from);  // (LARECOMP_WATCH_TEX, below)
 static uint64_t stat_draws, stat_skipped, stat_passes, stat_dispatches, stat_wait_ns, stat_flushes, stat_feedback_copies;
+uint64_t g_flush_why[8];  // submissions by reason: 0 syncwait, 1 readback, 2 depth readback, 3 screenshot, 4 copy, 5 gpuprof, 6 fence, 7 sync-submit
 static uint64_t stat_pf_walks, stat_pf_pipes, stat_pf_progs, stat_pf_ns;  // (prefetch, below)
 static _Atomic uint64_t stat_gpl_links, stat_gpl_link_ns, stat_gpl_parts, stat_gpl_part_ns, stat_gpl_used, stat_gpl_failed;  // (pipeline parts, below)
 static uint64_t stat_copy_flushed, stat_copy_inline;  // CopyBufferToBuffer: with a GPU flush first / without
@@ -41,6 +45,9 @@ static uint64_t stat_upload_bytes;
 // sets = descriptor sets incl. cbuf copies, vtx = index scan + vertex copies, submit = vkQueueSubmit2)
 static int prof = -1;
 static uint64_t prof_exec, prof_draw, prof_sets, prof_vtx, prof_submit, prof_pre, prof_key, prof_dyn, prof_tex, prof_up, prof_gpu;
+uint64_t prof_set_alloc, prof_set_upd;  // inside prof_sets: vkAllocateDescriptorSets / vkUpdateDescriptorSets
+uint64_t g_fsh_hits, g_fsh_misses;
+static uint64_t prof_pre_keys, prof_pre_prog, prof_pre_wait, prof_pre_snap, prof_pre_fsh, prof_pre_skin, prof_pre_ip;  // inside prof_pre
 static VkQueryPool prof_qp;
 static uint64_t cum_exec, cum_wait, cum_draws, cum_submits;  // (profiling) never reset: hitch log
 static uint32_t prof_end_line[4096];  // passes ended, by the exec.c line that ended them (0: submit / present)
@@ -361,7 +368,7 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra
     {
         PROF_T0();
         dl_note("submit %llu", (unsigned long long)submit_seq + 1);
-        VkResult sr = vkQueueSubmit2(g_vk.queue, 1, &si, VK_NULL_HANDLE);
+        VkResult sr = vkQueueSubmit2(g_vk.queue, 1, &si, VK_NULL_HANDLE); CHAIN("SUBMIT result=%d", (int)sr);
         if (sr == VK_ERROR_DEVICE_LOST) vk_devlost_dump();
         VK_CHECK(sr);
         PROF_ADD(prof_submit);
@@ -411,6 +418,7 @@ void renderer_wait_seq(uint64_t seq) {
 
 VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout layout) {
     Sub *s = sub();
+    uint64_t t0 = prof ? SDL_GetTicksNS() : 0;
     for (;;) {
         if (s->cur_pool == s->npools) {
             if (s->npools == 16) FATAL("descriptor pools exhausted\n");
@@ -429,7 +437,11 @@ VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout layout) {
                                           .descriptorPool = s->pools[s->cur_pool], .descriptorSetCount = 1, .pSetLayouts = &layout};
         VkDescriptorSet set;
         VkResult r = vkAllocateDescriptorSets(g_vk.dev, &ai, &set);
-        if (r == VK_SUCCESS) return set;
+        if (r == VK_SUCCESS) {
+            extern uint64_t prof_set_alloc;
+            if (prof) prof_set_alloc += SDL_GetTicksNS() - t0;
+            return set;
+        }
         s->cur_pool++;
     }
 }
@@ -437,6 +449,7 @@ VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout layout) {
 // ================================================================== transient memory ring
 // The largest index of a draw (bounds the vertex data copied for it), ignoring the restart value: AVX2 where the CPU has it (the
 // game code needs it too), a plain loop elsewhere. A draw scans a few thousand indices: ~1.4 us scalar, ~0.15 us here.
+#if defined(__x86_64__) || defined(_M_X64)
 __attribute__((target("avx2"))) static uint32_t scan_max16_avx2(const uint16_t *q, uint32_t n, uint16_t restart) {
     __m256i acc = _mm256_setzero_si256(), rs = _mm256_set1_epi16((short)restart);
     uint32_t i = 0;
@@ -465,16 +478,26 @@ __attribute__((target("avx2"))) static uint32_t scan_max32_avx2(const uint32_t *
     for (; i < n; i++) if (q[i] != restart && q[i] > m) m = q[i];
     return m;
 }
+#endif
 static uint32_t scan_max_index(const void *src, uint32_t isz, uint32_t n, uint32_t restart) {
+#if defined(__x86_64__) || defined(_M_X64)
     static int avx2 = -1;
     if (avx2 < 0) avx2 = __builtin_cpu_supports("avx2");
+#else
+    const int avx2 = 0;
+    (void)avx2;
+#endif
     uint32_t m = 0;
     if (isz == 2) {
+#if defined(__x86_64__) || defined(_M_X64)
         if (avx2) return scan_max16_avx2(src, n, (uint16_t)restart);
+#endif
         const uint16_t *q = src;
         for (uint32_t i = 0; i < n; i++) if (q[i] > m && q[i] != (uint16_t)restart) m = q[i];
     } else {
+#if defined(__x86_64__) || defined(_M_X64)
         if (avx2) return scan_max32_avx2(src, n, restart);
+#endif
         const uint32_t *q = src;
         for (uint32_t i = 0; i < n; i++) if (q[i] > m && q[i] != restart) m = q[i];
     }
@@ -1270,6 +1293,9 @@ const char *renderer_stats(void) {
     }
     if (stat_gcopy_drops || stat_gcopy_kept) {
         size_t n = strlen(stats_text);
+        snprintf(stats_text + n, sizeof stats_text - n, " | flush why [sync %llu rb %llu drb %llu shot %llu copy %llu gpuprof %llu fence %llu other %llu]", (unsigned long long)g_flush_why[0], (unsigned long long)g_flush_why[1], (unsigned long long)g_flush_why[2], (unsigned long long)g_flush_why[3], (unsigned long long)g_flush_why[4], (unsigned long long)g_flush_why[5], (unsigned long long)g_flush_why[6], (unsigned long long)g_flush_why[7]);
+        memset(g_flush_why, 0, sizeof g_flush_why);
+        n = strlen(stats_text);
         snprintf(stats_text + n, sizeof stats_text - n, " | shared copies dropped %llu, kept %llu", (unsigned long long)stat_gcopy_drops,
                  (unsigned long long)stat_gcopy_kept);
         stat_gcopy_drops = stat_gcopy_kept = 0;
@@ -1302,8 +1328,12 @@ const char *renderer_stats(void) {
             if (!g_waitprof[i].n) continue;
             uint64_t off = 0;
             const char *mod = plat_symbol((uint64_t)(uintptr_t)g_waitprof[i].ra, &off);
+#ifdef _WIN32
             extern char __ImageBase;  // (the exe: an offset from its base, for addr2line -e lasrecomp.exe 0x140000000+off)
             if (!mod) mod = "exe", off = (uint64_t)((char *)g_waitprof[i].ra - &__ImageBase);
+#else
+            if (!mod) mod = "exe", off = (uint64_t)(uintptr_t)g_waitprof[i].ra;  // (ELF: the link-time address, for addr2line -e lasrecomp off)
+#endif
             n += snprintf(stats_text + n, sizeof stats_text - n, " %s+%llx %.0fms/%llu", mod, (unsigned long long)off,
                           g_waitprof[i].ns / 1e6, (unsigned long long)g_waitprof[i].n);
             g_waitprof[i].ns = g_waitprof[i].n = 0;
@@ -1331,8 +1361,9 @@ const char *renderer_stats(void) {
         prof_up = prof_up_ns;
         prof_up_ns = 0;
         size_t n = strlen(stats_text);
-        snprintf(stats_text + n, sizeof stats_text - n, " | gpu %.0f cpu exec %.0f draw %.0f (pre %.0f key %.0f dyn %.0f sets %.0f tex %.0f (upload %.0f) vtx %.0f) submit %.0f ms",
-                 prof_gpu / 1e6, prof_exec / 1e6, prof_draw / 1e6, prof_pre / 1e6, prof_key / 1e6, prof_dyn / 1e6, prof_sets / 1e6,
+        snprintf(stats_text + n, sizeof stats_text - n, " | fsh %llu/%llu | gpu %.0f cpu exec %.0f draw %.0f (pre %.0f (ip %.0f keys %.0f prog %.0f wait %.0f fsh %.0f skin %.0f snap %.0f) key %.0f dyn %.0f sets %.0f (alloc %.0f upd %.0f) tex %.0f (upload %.0f) vtx %.0f) submit %.0f ms",
+                 (unsigned long long)g_fsh_hits, (unsigned long long)g_fsh_misses, prof_gpu / 1e6, prof_exec / 1e6, prof_draw / 1e6, prof_pre / 1e6, prof_pre_ip / 1e6, prof_pre_keys / 1e6, prof_pre_prog / 1e6, prof_pre_wait / 1e6, prof_pre_fsh / 1e6, prof_pre_skin / 1e6, prof_pre_snap / 1e6, prof_key / 1e6, prof_dyn / 1e6, prof_sets / 1e6,
+                 prof_set_alloc / 1e6, prof_set_upd / 1e6,
                  prof_tex / 1e6, prof_up / 1e6, prof_vtx / 1e6, prof_submit / 1e6);
         extern uint64_t prof_tex_checks, prof_tex_samples, prof_tex_full, prof_tex_full_bytes, prof_tex_dyn;
         n = strlen(stats_text);
@@ -1349,6 +1380,9 @@ const char *renderer_stats(void) {
         prof_views_created = 0;
         prof_tex_checks = prof_tex_samples = prof_tex_full = prof_tex_full_bytes = prof_tex_dyn = 0;
         prof_exec = prof_draw = prof_sets = prof_vtx = prof_submit = prof_pre = prof_key = prof_dyn = prof_tex = prof_up = prof_gpu = 0;
+        prof_set_alloc = prof_set_upd = 0;
+        prof_pre_keys = prof_pre_prog = prof_pre_wait = prof_pre_snap = prof_pre_fsh = prof_pre_skin = prof_pre_ip = 0;
+        { extern int fsh_dbg(int); (void)fsh_dbg; }
     }
     stat_draws = stat_skipped = stat_passes = stat_dispatches = stat_flushes = stat_wait_ns = 0;
     return stats_text;
@@ -1496,7 +1530,18 @@ static void begin_pass(void) {
     if (dl_on == 2) renderer_flush();  // (LARECOMP_VK_DEVLOST_TRACE=2: each pass its own submission)
     st.rt_dirty = false;
     VkCommandBuffer cb = vk_cmd();
-    vk_full_barrier(cb);  // passes, copies and dispatches see each other's results
+    // LARECOMP_PASS_SKIP_BARRIER=1 (experiment): no full barrier when this pass's attachments are the same images as the
+    // previous pass's -- the views differ (a cubemap's faces, mip levels), so the subresources are disjoint.
+    static int skip_same = -1;
+    if (skip_same < 0) skip_same = getenv("LARECOMP_PASS_SKIP_BARRIER") ? 1 : 0;
+    static NvnTexture *lastc[8];
+    static int lastn;
+    static NvnTexture *lastd;
+    bool same = skip_same && lastn == st.rt.ncolor && lastd == st.rt.depth;
+    for (int i = 0; same && i < st.rt.ncolor; i++) same = lastc[i] == st.rt.color[i];
+    if (!same) vk_full_barrier(cb);  // passes, copies and dispatches see each other's results
+    lastn = st.rt.ncolor, lastd = st.rt.depth;
+    for (int i = 0; i < 8; i++) lastc[i] = i < st.rt.ncolor ? st.rt.color[i] : NULL;
     {
         NvnTexture *t0n = st.rt.ncolor ? st.rt.color[0] : NULL;
         dl_note("pass %d color %ux%u fmt %#x depth %p", st.rt.ncolor, t0n ? t0n->width : 0, t0n ? t0n->height : 0, t0n ? t0n->format : 0,
@@ -1522,12 +1567,14 @@ static void begin_pass(void) {
                                  (unsigned long long)(stat_draws - last_draws));
                 for (int i = 0; i < st.rt.ncolor && n < (int)sizeof line - 80; i++) {
                     NvnTexture *t = st.rt.color[i];
-                    if (t) n += snprintf(line + n, sizeof line - n, " c%d %ux%ux%u fmt %#x @%llx", i, t->width, t->height, t->depth,
-                                         t->format, (unsigned long long)t->addr);
+                    TexBackend *tb = t ? t->backend : NULL;
+                    if (t) n += snprintf(line + n, sizeof line - n, " c%d %ux%ux%u fmt %#x @%llx->%ux%u", i, t->width, t->height, t->depth,
+                                         t->format, (unsigned long long)t->addr, tb ? tb->width : 0, tb ? tb->height : 0);
                 }
                 NvnTexture *d = st.rt.depth;
-                if (d) snprintf(line + n, sizeof line - n, " | d %ux%ux%u fmt %#x @%llx", d->width, d->height, d->depth, d->format,
-                                (unsigned long long)d->addr);
+                TexBackend *db = d ? d->backend : NULL;
+                if (d) snprintf(line + n, sizeof line - n, " | d %ux%ux%u fmt %#x @%llx->%ux%u", d->width, d->height, d->depth, d->format,
+                                (unsigned long long)d->addr, db ? db->width : 0, db ? db->height : 0);
                 LOG("%s\n", line);
             }
             last_draws = stat_draws;
@@ -2633,7 +2680,7 @@ static void build_pipeline(void *arg) {
     uint64_t tp = SDL_GetTicksNS();
     extern bool g_pipe_exec_stats;
     if (g_pipe_exec_stats) pi.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
-    VkResult r = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &pp->pipe);
+    VkResult r = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &pp->pipe); CHAIN("PIPELINE result=%d", (int)r);
     uint64_t pdt = SDL_GetTicksNS() - tp;
     atomic_fetch_add(&stat_pipe_ns, pdt);
     if (pdt > 150000000ull) {  // (slow driver compiles: which programs, to look at their translation)
@@ -2994,6 +3041,7 @@ static void debug_save_depth(TexBackend *b, const char *path) {
     VkBufferImageCopy c = {.bufferOffset = out.off, .imageSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1},
                            .imageExtent = {b->width, b->height, 1}};
     vkCmdCopyImageToBuffer(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, out.buf, 1, &c);
+    g_flush_why[2]++;
     renderer_flush();
     const float *d = out.ptr;
     float lo = 1e30f, hi = -1e30f;
@@ -3120,7 +3168,9 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
     // LARECOMP_VK_UBO_DIRECT=1 (experiment X3): bind the range in place in the imported guest heap, read when the GPU
     // runs - as on the console - in case compute shaders write it after this point. Counted: direct vs copied.
     static int direct = -1;
-    if (direct < 0) direct = getenv("LARECOMP_VK_UBO_DIRECT") ? atoi(getenv("LARECOMP_VK_UBO_DIRECT")) : 0;
+    // Default on: constant buffers read in place in the guest heap, as on the console (the heap is shared memory on
+    // this class of GPU; a snapshot copy is for a discrete GPU's separate memory). LARECOMP_VK_UBO_DIRECT=0: copies.
+    if (direct < 0) direct = getenv("LARECOMP_VK_UBO_DIRECT") ? atoi(getenv("LARECOMP_VK_UBO_DIRECT")) : 1;
     if (direct) {
         extern bool vk_guest_direct(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize *off);
         VkBuffer gb;
@@ -3552,7 +3602,7 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
         w[n].pBufferInfo = &bi[n];
         n++;
     }
-    if (n) vkUpdateDescriptorSets(g_vk.dev, (uint32_t)n, w, 0, NULL);
+    if (n) { uint64_t tu0 = prof ? SDL_GetTicksNS() : 0; vkUpdateDescriptorSets(g_vk.dev, (uint32_t)n, w, 0, NULL); if (prof) prof_set_upd += SDL_GetTicksNS() - tu0; }
     return ds;
 }
 
@@ -4870,6 +4920,8 @@ static bool ssao_draw_hook(void) {
 static void draw_(CmdRec *r, bool indexed) {
     if (prof) prof_tp_ = SDL_GetTicksNS();
     if (!st.program) { SKIP(0); return; }
+    {
+    PROF_T0();
     if (ip_enabled()) {  // (frame interpolation: what identifies this draw from one frame to the next)
         // what the draw is (program, vertex buffer, parameters), and which game object it belongs to: the same mesh
         // drawn for two objects (bushes, Pidgeys) is told apart by the object, not by the order the game drew them in
@@ -4889,11 +4941,14 @@ static void draw_(CmdRec *r, bool indexed) {
         extern bool fps60_menu(void);
         if (fps60_menu()) ip_draw_obj = true;
     }
+    PROF_ADD(prof_pre_ip);
+    }
     ShaderKey vkey, fkey;
-    draw_shader_keys(&vkey, &fkey);
-    Prog *pr = get_program(st.program, &vkey, &fkey);
+    { PROF_T0(); draw_shader_keys(&vkey, &fkey); PROF_ADD(prof_pre_keys); }
+    Prog *pr;
+    { PROF_T0(); pr = get_program(st.program, &vkey, &fkey); PROF_ADD(prof_pre_prog); }
     if (pr && atomic_load(&pr->state) == 0) pf_rest_of_list();  // (about to wait: find the rest of the list's needs first)
-    if (pr) wait_built(&pr->state, translate_program, pr);
+    { PROF_T0(); if (pr) wait_built(&pr->state, translate_program, pr); PROF_ADD(prof_pre_wait); }
     if (!pr || atomic_load(&pr->state) != 1) { SKIP(pr ? 1 + (atomic_load(&pr->state) > 1) : 3); return; }
     if (draw_texint_keys(pr, &vkey, &fkey)) {
         pr = get_program(st.program, &vkey, &fkey);
@@ -4901,12 +4956,21 @@ static void draw_(CmdRec *r, bool indexed) {
         if (pr) wait_built(&pr->state, translate_program, pr);
         if (!pr || atomic_load(&pr->state) != 1) { SKIP(pr ? 1 + (atomic_load(&pr->state) > 1) : 3); return; }
     }
+    uint64_t tfsh = prof ? SDL_GetTicksNS() : 0;
     {   // fragment-shader hash: interior backdrop detection (widescreen), skip lists, item twinkle (renderer.m)
-        static uint64_t last_fs, last_hash;
+        // a small direct-mapped cache: the game alternates between many shader addresses, and a one-entry cache
+        // re-hashed 512 bytes on nearly every draw
+        static struct { uint64_t fs, hash; } fs_cache[4096];
+        static uint64_t fsh_hits, fsh_misses;  // (the stats line)
+        extern uint64_t g_fsh_hits, g_fsh_misses;
         uint64_t fs = st.program->stages[1].code_addr;
-        if (fs != last_fs) {
-            last_fs = fs;
+        unsigned fh = (unsigned)((fs >> 4) & 4095);
+        uint64_t last_hash;
+        if (fs && fs_cache[fh].fs == fs) last_hash = fs_cache[fh].hash, g_fsh_hits++;
+        else {
             last_hash = fs ? hmix(1469598103934665603ull, (const void *)(uintptr_t)(fs + 0x30), 0x200) : 0;
+            fs_cache[fh].fs = fs, fs_cache[fh].hash = last_hash;
+            g_fsh_misses++;
         }
         static uint64_t skip[16];
         static int nskip = -1;
@@ -4921,6 +4985,7 @@ static void draw_(CmdRec *r, bool indexed) {
         if (g_debug_frame && getenv("LARECOMP_LOG_FSHASH")) LOG("[fshash] fs=%llx hash %016llx\n", (unsigned long long)fs, (unsigned long long)last_hash);
         g_cur_fs_hash = last_hash;
     }
+    if (prof) prof_pre_fsh += SDL_GetTicksNS() - tfsh;
     {   // (research, LARECOMP_COUNT_TEX=<w>x<h>: per frame, the draws and instances sampling a fragment texture of that size)
         static int tw = -1, th;
         if (tw < 0) { const char *e = getenv("LARECOMP_COUNT_TEX"); tw = 0; if (e) sscanf(e, "%dx%d", &tw, &th); }
@@ -4937,6 +5002,7 @@ static void draw_(CmdRec *r, bool indexed) {
             }
         }
     }
+    uint64_t tskin = prof ? SDL_GetTicksNS() : 0;
     if (g_debug_frame) debug_draw(pr, r, indexed);
     else if ((pr->vi->attr_mask >> 11) & 1) {  // skinned draws (a11: bone indices)
         static int n;
@@ -4949,12 +5015,17 @@ static void draw_(CmdRec *r, bool indexed) {
             debug_draw(pr, r, indexed);
         }
     }
-    resolve_feedback(pr);
-    snap_reason = "draw-depthwrite";
-    if (st.rt.depth && st.ds[0] && st.ds[1]) snapshots_invalidate(st.rt.depth);
-    snap_reason = "draw-colorwrite";
-    for (int i = 0; i < st.rt.ncolor; i++)
-        if (st.rt.color[i] && ((st.channel_mask >> (i * 4)) & 0xF)) snapshots_invalidate(st.rt.color[i]);
+    if (prof) prof_pre_skin += SDL_GetTicksNS() - tskin;
+    {
+        PROF_T0();
+        resolve_feedback(pr);
+        snap_reason = "draw-depthwrite";
+        if (st.rt.depth && st.ds[0] && st.ds[1]) snapshots_invalidate(st.rt.depth);
+        snap_reason = "draw-colorwrite";
+        for (int i = 0; i < st.rt.ncolor; i++)
+            if (st.rt.color[i] && ((st.channel_mask >> (i * 4)) & 0xF)) snapshots_invalidate(st.rt.color[i]);
+        PROF_ADD(prof_pre_snap);
+    }
     begin_pass();
     if ((ao.qual || ao.pending) && ssao_draw_hook()) begin_pass();
     if (taa.pending) { taa.pending = false; vk_end_pass(); taa_run(); begin_pass(); }  // (TAA / DLAA: taa_run)
@@ -5261,19 +5332,21 @@ static void draw_(CmdRec *r, bool indexed) {
     if (exp_mode < 0) {
         const char *v = getenv("LARECOMP_EXP_VS"), *m = getenv("LARECOMP_EXP_MODE");
         exp_vs = v ? strtoull(v, NULL, 16) : 0;
-        exp_mode = !exp_vs || !m ? 0 : !strcmp(m, "skip") ? 1 : !strcmp(m, "scissor") ? 2 : !strcmp(m, "half") ? 3 : 0;
+        // (no EXP_VS: the mode applies to every draw - a whole-frame scissor/half tells fragment from vertex cost)
+        exp_mode = !m ? 0 : !strcmp(m, "skip") ? 1 : !strcmp(m, "scissor") ? 2 : !strcmp(m, "half") ? 3 : 0;
+        if (!exp_vs && !m) exp_mode = 0;
     }
     // (LARECOMP_EXP_ALT=1: only on odd frames, so one run holds both versions of the same scene)
     static int exp_alt = -1;
     if (exp_alt < 0) exp_alt = getenv("LARECOMP_EXP_ALT") != NULL;
-    bool exp_hit = exp_mode && st.program->stages[0].code_addr == exp_vs && (!exp_alt || (vk_frame_counter() & 1));
+    bool exp_hit = exp_mode && (!exp_vs || st.program->stages[0].code_addr == exp_vs) && (!exp_alt || (vk_frame_counter() & 1));
     uint32_t inst_eff = exp_hit && exp_mode == 3 && inst > 1 ? inst / 2 : inst;
     if (exp_hit && exp_mode == 2) { VkRect2D one = {{0, 0}, {1, 1}}; vkCmdSetScissor(cb, 0, 1, &one); }
     bool gp_q = g_gpuprof_frame && gp_draw_marks && gps_qp && gp_n && gps_n < GP_MAX;
     if (gp_q) vkCmdBeginQuery(cb, gps_qp, (uint32_t)gps_n, 0);
     if (exp_hit && exp_mode == 1) { /* skipped */ }
-    else if (!use_index) vkCmdDraw(cb, count, inst_eff, first, base_inst);
-    else vkCmdDrawIndexed(cb, icount, inst_eff, 0, base_vertex, base_inst);
+    else if (!use_index) { vkCmdDraw(cb, count, inst_eff, first, base_inst); CHAIN("DRAW n=%u inst=%u", count, inst_eff); }
+    else { vkCmdDrawIndexed(cb, icount, inst_eff, 0, base_vertex, base_inst); CHAIN("DRAW_INDEXED n=%u inst=%u", icount, inst_eff); }
     if (gp_q) { vkCmdEndQuery(cb, gps_qp, (uint32_t)gps_n); gp_stat[gp_n - 1] = gps_n + 1; gps_n++; }
     if (exp_hit && exp_mode == 2) apply_scissor();
     stat_draws++;
@@ -5572,6 +5645,7 @@ static void copy_texture_to_buffer(const TexRefRec *src, uint64_t dst) {
                            .imageOffset = {rg[0], rg[1], array ? 0 : rg[2]},
                            .imageExtent = {(uint32_t)rg[3], (uint32_t)rg[4], array ? 1 : nz}};
     vkCmdCopyImageToBuffer(cb, srcimg, VK_IMAGE_LAYOUT_GENERAL, out.buf, 1, &c);
+    g_flush_why[1]++;
     renderer_flush();  // the CPU may read the result right after the fence
     memcpy((void *)(uintptr_t)dst, out.ptr, total);
     if (small_mem) vmaDestroyImage(g_vk.vma, srcimg, small_mem);
@@ -6001,6 +6075,7 @@ void renderer_save_texture_tex(TexBackend *b, const char *path) {
     VkSpan out = vk_readback((uint64_t)w * h * 4);
     VkBufferImageCopy c = {.bufferOffset = out.off, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {w, h, 1}};
     vkCmdCopyImageToBuffer(cb, img, VK_IMAGE_LAYOUT_GENERAL, out.buf, 1, &c);
+    g_flush_why[3]++;
     renderer_flush();
     vk_save_png(path, out.ptr, w, h);
     vkDestroyImageView(g_vk.dev, tv, NULL);
@@ -6264,6 +6339,7 @@ static void exec_list(uint64_t handle, int depth) {
                         (unsigned long long)r->x[1], (unsigned long long)r->x[2], gpuw_overlaps(r->x[0], r->x[2]),
                         gpuw_overlaps(r->x[1], r->x[2]), g_gmem_seq != 0);
                 }
+                g_flush_why[4]++;
                 renderer_flush();
                 stat_copy_flushed++;
             }

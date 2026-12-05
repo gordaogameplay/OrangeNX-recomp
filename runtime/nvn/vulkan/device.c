@@ -1,3 +1,4 @@
+#include "nvn/chain.h"
 // Vulkan device, window, swapchain and presentation (counterpart of the window/present half of metal.m).
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
@@ -262,6 +263,40 @@ static void create_device(void) {
         .pNext = f.pNext};
     if (g_pipe_exec_stats) f.pNext = &pe;
     VkPhysicalDeviceFeatures *b = &f.features, *h = &have.features;
+    // required features (the 1.1 / 1.2 / 1.3 structs above): ask the device which it has, and turn off (with a log)
+    // the ones it doesn't instead of failing vkCreateDevice - a driver may lack one and still run the game.
+    {
+        VkPhysicalDeviceCustomBorderColorFeaturesEXT hcbc = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
+        VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT hdiv = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_EXT,
+            .pNext = g_vk.custom_border ? &hcbc : NULL};
+        VkPhysicalDeviceVulkan13Features h13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+                                               .pNext = g_vk.divisor ? &hdiv : g_vk.custom_border ? &hcbc : NULL};
+        VkPhysicalDeviceVulkan12Features h12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &h13};
+        VkPhysicalDeviceVulkan11Features h11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &h12};
+        VkPhysicalDeviceFeatures2 hq = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &h11};
+        vkGetPhysicalDeviceFeatures2(g_vk.phys, &hq);
+#define REQ(req, haveit, name) do { if ((req) && !(haveit)) { LOG("[vk] %s not supported: off\n", name); (req) = VK_FALSE; } } while (0)
+        REQ(f11.storageBuffer16BitAccess, h11.storageBuffer16BitAccess, "storageBuffer16BitAccess");
+        REQ(f12.timelineSemaphore, h12.timelineSemaphore, "timelineSemaphore");
+        REQ(f12.shaderInt8, h12.shaderInt8, "shaderInt8");
+        REQ(f12.samplerMirrorClampToEdge, h12.samplerMirrorClampToEdge, "samplerMirrorClampToEdge");
+        REQ(f12.uniformAndStorageBuffer8BitAccess, h12.uniformAndStorageBuffer8BitAccess, "uniformAndStorageBuffer8BitAccess");
+        REQ(f12.storageBuffer8BitAccess, h12.storageBuffer8BitAccess, "storageBuffer8BitAccess");
+        REQ(f12.scalarBlockLayout, h12.scalarBlockLayout, "scalarBlockLayout");
+        REQ(f13.dynamicRendering, h13.dynamicRendering, "dynamicRendering");
+        REQ(f13.synchronization2, h13.synchronization2, "synchronization2");
+        REQ(f13.shaderDemoteToHelperInvocation, h13.shaderDemoteToHelperInvocation, "shaderDemoteToHelperInvocation");
+        REQ(f13.shaderTerminateInvocation, h13.shaderTerminateInvocation, "shaderTerminateInvocation");
+        REQ(f13.maintenance4, h13.maintenance4, "maintenance4");
+        if (g_vk.divisor) REQ(div.vertexAttributeInstanceRateDivisor, hdiv.vertexAttributeInstanceRateDivisor, "vertexAttributeInstanceRateDivisor");
+        if (g_vk.custom_border) {
+            REQ(cbc.customBorderColors, hcbc.customBorderColors, "customBorderColors");
+            REQ(cbc.customBorderColorWithoutFormat, hcbc.customBorderColorWithoutFormat, "customBorderColorWithoutFormat");
+        }
+#undef REQ
+    }
     b->independentBlend = h->independentBlend;
     b->dualSrcBlend = h->dualSrcBlend;
     b->fillModeNonSolid = h->fillModeNonSolid;
@@ -525,7 +560,7 @@ void vk_frame_end(const char *shot_path) {
     vk_submit_extra(cur_frame.acquired, done_sem[img], VK_NULL_HANDLE);
     VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1, .pWaitSemaphores = &done_sem[img],
                            .swapchainCount = 1, .pSwapchains = &g_vk.swapchain, .pImageIndices = &img};
-    VkResult r = vkQueuePresentKHR(g_vk.queue, &pi);
+    VkResult r = vkQueuePresentKHR(g_vk.queue, &pi); CHAIN("QUEUE_PRESENT result=%d", (int)r);
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) recreate_swapchain();
     cur_frame.ok = false;
     if (shot_path) {
@@ -608,6 +643,7 @@ void backend_represent(void) {
 
 void vk_gmem_prepare(void);  // exec.c
 void backend_present(NvnTexture *t) {
+    CHAIN("PRESENT backend_present t=%p last=%p total=%llu", (void*)t, (void*)g_last_presented, (unsigned long long)total_frames);
     vk_gmem_prepare();
     {   // (LARECOMP_HEAL_KEYS research key F5: every texture re-checks its memory)
         extern volatile int g_heal_tex;
@@ -846,6 +882,51 @@ static void quick_exit_handler(void) {
 #endif
 }
 
+// The window is mapped at once but the game's first frame comes seconds later: until then it showed the desktop
+// through it (the X window's content is undefined). Present one opaque black frame right after the swapchain exists.
+static void window_first_black(void) {
+    if (!g_vk.swapchain) return;
+    VkSemaphore sem;
+    VkSemaphoreCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    if (vkCreateSemaphore(g_vk.dev, &si, NULL, &sem) != VK_SUCCESS) return;
+    uint32_t img;
+    if (vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, UINT64_MAX, sem, VK_NULL_HANDLE, &img) == VK_SUCCESS) {
+        VkCommandPool pool;
+        VkCommandBuffer cb;
+        VkCommandPoolCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = g_vk.qfam};
+        VkCommandBufferAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+                                          .commandBufferCount = 1};
+        if (vkCreateCommandPool(g_vk.dev, &pi, NULL, &pool) == VK_SUCCESS &&
+            (ai.commandPool = pool, vkAllocateCommandBuffers(g_vk.dev, &ai, &cb) == VK_SUCCESS)) {
+            VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+            vkBeginCommandBuffer(cb, &bi);
+            image_barrier(cb, g_vk.sc_images[img], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = g_vk.sc_views[img],
+                                            .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+                                            .storeOp = VK_ATTACHMENT_STORE_OP_STORE, .clearValue.color.float32 = {0, 0, 0, 1}};
+            VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, g_vk.sc_extent}, .layerCount = 1,
+                                  .colorAttachmentCount = 1, .pColorAttachments = &ca};
+            vkCmdBeginRendering(cb, &ri);
+            vkCmdEndRendering(cb);
+            image_barrier(cb, g_vk.sc_images[img], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+            vkEndCommandBuffer(cb);
+            VkSemaphoreSubmitInfo wt = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = sem,
+                                        .stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT};
+            VkCommandBufferSubmitInfo cbi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = cb};
+            VkSubmitInfo2 s2 = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .waitSemaphoreInfoCount = 1, .pWaitSemaphoreInfos = &wt,
+                                .commandBufferInfoCount = 1, .pCommandBufferInfos = &cbi};
+            if (vkQueueSubmit2(g_vk.queue, 1, &s2, VK_NULL_HANDLE) == VK_SUCCESS) {
+                VkPresentInfoKHR pr = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .swapchainCount = 1, .pSwapchains = &g_vk.swapchain,
+                                       .pImageIndices = &img};
+                vkQueuePresentKHR(g_vk.queue, &pr);
+                vkDeviceWaitIdle(g_vk.dev);
+            }
+            vkDestroyCommandPool(g_vk.dev, pool, NULL);
+        }
+    }
+    vkDestroySemaphore(g_vk.dev, sem, NULL);
+}
+
 void ui_window_init(void) {
     if (window) return;
     atexit(quick_exit_handler);
@@ -869,6 +950,7 @@ void ui_window_init(void) {
     create_swapchain();
     vk_exec_init();
     vk_shaders_init();
+    window_first_black();
 }
 
 SDL_Window *ui_window(void) { return window; }

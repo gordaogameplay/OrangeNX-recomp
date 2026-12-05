@@ -1,3 +1,4 @@
+#include "nvn/chain.h"
 // The render thread (LARECOMP_RENDER_THREAD): the game's calls into the backend (command lists, presents, texture
 // destruction) are queued in the order the game made them and run on one thread of ours, so the game thread goes on with
 // the next frame while the Vulkan commands of this one are recorded (docs/PESQUISA-GPU.md: without the backend's work the
@@ -185,6 +186,7 @@ void rt_submit(uint64_t handle) {
 // Game thread: the frame's present. The window shows it when the render thread gets there; the game's own bookkeeping that a
 // present used to run at its end (scripted input, function profile, reboot tests) happens here, in the game's order.
 void rt_present(NvnTexture *t) {
+    CHAIN("RT_PRESENT t=%p", (void*)t);
     if (!t) return;
     if (!rt_active()) { backend_present(t); return; }
     if (w_enabled()) w_report();

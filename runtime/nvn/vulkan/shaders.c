@@ -1,3 +1,4 @@
+#include "nvn/chain.h"
 // GLSL -> SPIR-V (shaderc), descriptor layouts from the SPIR-V itself, translated NVN programs, built-in shaders.
 #include <pthread.h>
 #include <shaderc/shaderc.h>
@@ -183,7 +184,7 @@ uint32_t *vk_glsl_to_spirv(const char *src, int stage, const char *name, size_t 
 VkShaderModule vk_module(const uint32_t *spv, size_t nwords) {
     VkShaderModuleCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = nwords * 4, .pCode = spv};
     VkShaderModule m;
-    return vkCreateShaderModule(g_vk.dev, &ci, NULL, &m) == VK_SUCCESS ? m : VK_NULL_HANDLE;
+    { VkResult _r=vkCreateShaderModule(g_vk.dev, &ci, NULL, &m); CHAIN("SPIRV->MODULE result=%d size=%zu", (int)_r, (size_t)ci.codeSize); return _r == VK_SUCCESS ? m : VK_NULL_HANDLE; }
 }
 
 VkShaderModule vk_compile_glsl(const char *src, int stage, const char *name) {

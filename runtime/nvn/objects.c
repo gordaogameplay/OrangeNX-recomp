@@ -1,3 +1,4 @@
+#include "nvn/chain.h"
 // NVN objects, builders, and state objects (everything except command recording).
 #include <stdlib.h>
 #include <string.h>
@@ -218,7 +219,12 @@ void renderer_flush(void);
 NVN(nvnSyncWait) {  // NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED
     static int flush = -1;
     static uint64_t n;
-    if (flush < 0) flush = getenv("LARECOMP_SYNC_FLUSH") ? 1 : 0;
+    if (flush < 0) {
+        const char *e = getenv("LARECOMP_SYNC_FLUSH");
+        // libmali: rt_wait_ticket / renderer_wait_seq can return before sync+work are ready; drain+flush before present.
+        // Fixed default 1; LARECOMP_SYNC_FLUSH=0 restores old behaviour. LARECOMP_SYNC_ALL still takes precedence below.
+        flush = e ? atoi(e) : 1;
+    }
     if (ENV("LARECOMP_LOG_SYNC") && n++ % 60 == 0) LOG("[nvn] SyncWait #%llu (lr %llx)\n", (unsigned long long)n, c->x[30]);
     static int whole = -1;  // LARECOMP_SYNC_ALL=1: old behaviour, wait for all submitted work
     if (whole < 0) whole = getenv("LARECOMP_SYNC_ALL") ? 1 : 0;
@@ -646,7 +652,10 @@ NVN(nvnTexturePoolGetSize) { RET(G(uint32_t, A(0), 24)); }
 static void register_texture(Cpu *c) {
     NvnDescPool *d = HOST(NvnDescPool, A(0));
     int id = (int)A(1);
-    if (id < 0 || id >= d->count) return;
+    if (id < 0 || id >= d->count) {
+        LOG("[nvn] texture pool register out of range: id %d, count %d\n", id, d->count);
+        return;
+    }
     NvnTexEntry *e = &((NvnTexEntry *)d->entries)[id];
     e->tex = HOST(NvnTexture, A(2));
     e->guest = A(2);
@@ -669,6 +678,7 @@ NVN(nvnSamplerPoolRegisterSampler) {
     NvnDescPool *d = HOST(NvnDescPool, A(0));
     int id = (int)A(1);
     if (id >= 0 && id < d->count) ((NvnSamplerDesc *)d->entries)[id] = *HOST(NvnSamplerDesc, A(2));
+    else LOG("[nvn] sampler pool register out of range: id %d, count %d\n", id, d->count);
 }
 NVN(nvnSamplerPoolRegisterSamplerBuilder) {
     NvnDescPool *d = HOST(NvnDescPool, A(0));
@@ -831,6 +841,7 @@ static void present_pace(int interval) {
 static int g_last_interval;
 int rt_present_interval(void) { return g_last_interval; }
 NVN(nvnQueuePresentTexture) {
+    CHAIN("MAXWELL present nvnQueuePresentTexture");
     NvnWindow *w = HOST(NvnWindow, A(1));
     int i = (int)A(2);
     {   // LARECOMP_POKE32="<guest addr>=<value>[;...]": 32-bit values written to the game's memory before every present
