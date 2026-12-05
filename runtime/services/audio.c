@@ -1242,12 +1242,23 @@ SERVICE("audout:u", audout_u) {
             snprintf(path, sizeof path, "%s.%uch.raw", getenv("LARECOMP_AUDOUT_WAV"), a->channels);
             a->wav = fopen(path, "wb");
         }
-        if (!(getenv("LARECOMP_NO_AUDIO") && strcmp(getenv("LARECOMP_NO_AUDIO"), "0")) && SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+        if (getenv("LARECOMP_NO_AUDIO") && strcmp(getenv("LARECOMP_NO_AUDIO"), "0")) {
+            LOG("[audout] audio disabled (LARECOMP_NO_AUDIO)\n");
+        } else if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+            int nd = SDL_GetNumAudioDrivers();
+            LOG("[audout] %d audio drivers:", nd);
+            for (int i = 0; i < nd; i++) LOG(" %s", SDL_GetAudioDriver(i) ? SDL_GetAudioDriver(i) : "?");
+            LOG("\n");
+            LOG("[audout] SDL_InitSubSystem(audio) failed: %s\n", SDL_GetError());
+        } else {
             SDL_AudioSpec spec = {SDL_AUDIO_S16, (int)a->channels, (int)a->rate};
             a->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
             if (a->stream) {
                 if (getenv("LARECOMP_AUDIO_GAIN")) SDL_SetAudioStreamGain(a->stream, (float)atof(getenv("LARECOMP_AUDIO_GAIN")));
                 SDL_ResumeAudioStreamDevice(a->stream);
+                LOG("[audout] SDL audio stream opened\n");
+            } else {
+                LOG("[audout] SDL audio open failed: %s\n", SDL_GetError());
             }
         }
         pthread_create(&a->thread, NULL, audout_thread, a);
