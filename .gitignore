@@ -49,3 +49,5 @@ __pycache__/
 *.nsp *.xci *.nca *.nso *.keys prod.keys title.keys
 extracted/ extracted-*/ generated/ generated-*/ build/
 *.spv *.spz *.log logs/ run/logs/
+OrangeNX-recomp-dist/
+logs/
