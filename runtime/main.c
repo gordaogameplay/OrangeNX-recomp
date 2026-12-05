@@ -3,6 +3,8 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+#include <stdio.h>
 
 #include "gamelib.h"
 #include "gamesetup.h"
@@ -163,6 +165,24 @@ static void boot(const char *root) {
 
 int main(int argc, char **argv) {
     plat_init();
+#ifndef _WIN32
+    // OrangeNX-recomp: use the bundled Mali-G610 (g29p1) KMSDRM driver automatically when present.
+    // VK_ICD_FILENAMES is read at vkCreateInstance; LD_LIBRARY_PATH is set by the OrangeNX-recomp launcher (process start).
+    {
+        const char *icd = getenv("VK_ICD_FILENAMES");
+        if (!icd || !*icd) {
+            static char icdpath[4096];
+            const char *cands[] = {
+                "driver/mali-g29p1/usr/share/vulkan/icd.d/mali.json",
+                "../driver/mali-g29p1/usr/share/vulkan/icd.d/mali.json",
+                "run/driver/mali-g29p1/usr/share/vulkan/icd.d/mali.json",
+                "/opt/mali-g29p1/usr/share/vulkan/icd.d/mali.json", NULL };
+            for (int i = 0; cands[i]; i++) { if (access(cands[i], R_OK) == 0) { snprintf(icdpath, sizeof icdpath, "%s", cands[i]); break; } }
+            if (icdpath[0]) setenv("VK_ICD_FILENAMES", icdpath, 0);
+        }
+        if (!getenv("SDL_VIDEODRIVER")) setenv("SDL_VIDEODRIVER", "kmsdrm", 0);
+    }
+#endif
 #ifdef _WIN32
     setvbuf(stderr, NULL, _IONBF, 0);  // the Windows CRT treats _IOLBF as full buffering
 #else
