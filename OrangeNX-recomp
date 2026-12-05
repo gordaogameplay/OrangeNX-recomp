@@ -5,11 +5,11 @@ DRV="$ROOT/driver/mali-g29p1/usr/lib/aarch64-linux-gnu"
 ICD="$ROOT/driver/mali-g29p1/usr/share/vulkan/icd.d/mali.json"
 
 pkill -x lasrecomp 2>/dev/null; sleep 1
-if command -v systemctl >/dev/null 2>&1; then systemctl stop lightdm 2>/dev/null; trap 'pkill -x lasrecomp 2>/dev/null; systemctl start lightdm 2>/dev/null' EXIT; fi
+if command -v systemctl >/dev/null 2>&1; then sudo -n systemctl stop lightdm 2>/dev/null || systemctl stop lightdm 2>/dev/null; trap 'pkill -x lasrecomp 2>/dev/null; sudo -n systemctl start lightdm 2>/dev/null || systemctl start lightdm 2>/dev/null' EXIT; fi
 
 cd "$ROOT/run" 2>/dev/null || cd "$ROOT"
 exec env \
-  LD_LIBRARY_PATH="$DRV/mali:$DRV:$ROOT/driver:${LD_LIBRARY_PATH:-}" \
+  LD_LIBRARY_PATH="$DRV/mali:$DRV:$ROOT/driver:$ROOT/libs:${LD_LIBRARY_PATH:-}" \
   VK_ICD_FILENAMES="$ICD" \
   SDL_VIDEODRIVER=kmsdrm SDL_VIDEO_KMSDRM_DEVICE=/dev/dri/card0 \
   LARECOMP_WINDOW=1920x1080 LARECOMP_VK_PRESENT=mailbox \
