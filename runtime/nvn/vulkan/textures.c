@@ -267,6 +267,12 @@ static void create_image(NvnTexture *t, TexBackend *b) {
         if (th < 1) th = 1;
     }
     VkImageType type = VK_IMAGE_TYPE_2D;
+    {   // LARECOMP_LOG_TEX_SIZES=1: the real render sizes (a scalable target is drawn at the backend size)
+        static int log_sizes = -1;
+        if (log_sizes < 0) log_sizes = getenv("LARECOMP_LOG_TEX_SIZES") ? 1 : 0;
+        if (log_sizes && t->width >= 128)
+            LOG("[tex] guest %ux%u -> backend %ux%u fmt %#x scalable %d\n", t->width, t->height, tw, th, t->format, b->scalable);
+    }
     uint32_t layers = 1, depth = 1;
     switch (t->target) {
     case 0: type = VK_IMAGE_TYPE_1D; th = 1; break;

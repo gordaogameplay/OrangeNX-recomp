@@ -87,8 +87,8 @@ static void parse_line(const char *line) {
     else if (!strcmp(key, "gi_debug")) g_settings.gi_debug = atoi(val) != 0;  // (by hand / tests: never saved)
     else if (!strcmp(key, "ui2x")) g_settings.ui2x = atoi(val) != 0;
     else if (!strcmp(key, "blur_quality")) g_settings.blur_quality = atoi(val) != 0;
-    else if (!strcmp(key, "shadow_filter"))
-        g_settings.shadow_filter = !strcmp(val, "game") ? SHADOW_GAME : !strcmp(val, "bilinear") ? SHADOW_BILINEAR : SHADOW_SMOOTH;
+    else if (!strcmp(key, "shadow_filter"))        g_settings.shadow_filter = !strcmp(val, "game") ? SHADOW_GAME : !strcmp(val, "bilinear") ? SHADOW_BILINEAR : SHADOW_SMOOTH;
+    else if (!strcmp(key, "shadow_res")) { int v = atoi(val); g_settings.shadow_res = v >= 1 && v <= 4 ? v : 2; }  // (1x = the game's own)
     else if (!strcmp(key, "ssao_debug")) g_settings.ssao_debug = atoi(val) != 0;  // (by hand / tests: never saved)
     else if (!strcmp(key, "mv_debug")) g_settings.mv_debug = atoi(val) != 0;      // (the same)
     else if (!strcmp(key, "mouse_sens")) g_settings.mouse_sens = (float)atof(val);

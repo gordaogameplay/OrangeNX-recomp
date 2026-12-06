@@ -319,6 +319,23 @@ void rt_fault_report(const char *what, uint64_t fa, uint64_t pc, uint64_t lr) {
     fprintf(stderr, "\n*** %s accessing %#llx\n    host pc %llx (%s+%llx)\n    host lr %llx (%s)\n", what,
             (unsigned long long)fa, (unsigned long long)pc, ps ? ps : "?", (unsigned long long)po,
             (unsigned long long)lr, ls ? ls : "?");
+    {   // guest context of the faulting thread (kernel.c: TLS): the guest function the fault happened in
+        extern Cpu *kernel_current_cpu(void);
+        extern const char *loader_symbol_at(uint64_t addr, uint64_t *offset);
+        Cpu *c = kernel_current_cpu();
+        if (c) {
+            uint64_t so = 0;
+            const char *ss = loader_symbol_at(c->pc, &so);
+            fprintf(stderr, "    guest pc %llx (%s+%llx) guest lr %llx\n", (unsigned long long)c->pc,
+                    ss ? ss : "?", (unsigned long long)so, (unsigned long long)c->x[30]);
+            for (int r = 0; r < 30; r += 5)
+                fprintf(stderr, "    x%d %llx  x%d %llx  x%d %llx  x%d %llx  x%d %llx\n", r,
+                        (unsigned long long)c->x[r], r + 1, (unsigned long long)c->x[r + 1], r + 2,
+                        (unsigned long long)c->x[r + 2], r + 3, (unsigned long long)c->x[r + 3], r + 4,
+                        (unsigned long long)c->x[r + 4]);
+            fprintf(stderr, "    sp %llx\n", (unsigned long long)c->sp);
+        }
+    }
     rt_fatal_trace();
 }
 

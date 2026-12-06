@@ -299,6 +299,7 @@ class Lifter:
             if bits(w, 16, 5) != 31 or bits(w, 10, 6) or bits(w, 0, 5):
                 raise Unsupported('branch reg variant')
             if opc == 0:
+                if rn == 30: return Insn('ret')  # br x30: return (the RET encoding's alias; compilers emit it for tail returns)
                 return Insn('br', target=X(rn))
             if opc == 1:
                 return Insn('blr', target=X(rn))
