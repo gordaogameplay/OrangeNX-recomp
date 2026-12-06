@@ -2,89 +2,114 @@
 
 **[English](#english) | [Português (PT-BR)](#português-pt-br)**
 
-**Work in progress — but usable.** Native **Pokémon Sword 1.3.2 + DLCs** on **Orange Pi 5 Pro (RK3588S, Mali-G610 MP4)** via static recompilation (fork of `raulzrrs/swsh-recomp`, LAS Recomp base). **No game files included; you must supply your own legally owned copy.** Tested only on **Pokémon Sword 1.3.2 + DLCs** (not Shield).
+Native **Pokémon Sword 1.3.2 + DLCs** on **Orange Pi 5 Pro (RK3588S, Mali-G610 MP4)** via static recompilation. Fork of [`raulzrrs/swsh-recomp`](https://github.com/raulzrrs/swsh-recomp) (LAS Recomp base).
 
-**Em andamento — mas já é utilizável.** `Pokémon Sword 1.3.2 + DLCs` nativo no **Orange Pi 5 Pro (RK3588S, Mali-G610 MP4)** por recompilação estática. **Sem arquivos de jogo; traga sua própria cópia legal.** Testado só com **Pokémon Sword 1.3.2 + DLCs** (não Shield).
+**No game files are included.** You must supply your own legally owned copy.
 
 ---
 
 ## English
 
 ### Status
-Work in progress, **already usable**. Playable overworld at **1080p fullscreen KMSDRM**, **no visual glitches** on the `libmali` driver, audio-capable, controller (PS4) working. **Not "60 FPS guaranteed":** on this hardware it's **~28-30 FPS at 1080p** (GPU-bound, per-draw cost), with `LARECOMP_FPS=35` as margin; **30 FPS at 720p** reached; no resolution upscaling tricks beyond FSR3+SMAA. Code-level renderer optimization toward 30/60 is ongoing. Honestly verified **numerically + on-screen**, not every frame audited.
+Work in progress, already usable. The overworld runs at **1080p fullscreen** with **no visual glitches** on the `libmali` driver, with **working audio** and a **PS4 controller**.
 
-### Hardware used
-- **Orange Pi 5 Pro**: **Rockchip RK3588S**, **Mali-G610 MP4 (Valhall)**, 8GB RAM (also ~4GB tested). 
-- CPU pinned to the **4 strong Cortex-A76** cores (`taskset -c 4-7`; not the A55 little cores). 
-- **HDMI 1080p** (tested 1920x1080 + 1280x720 on 1920x1200 HDMI; DP not tested). **PS4 controller** (`gamepad`, `LARECOMP_NO_USER_INPUT=0`). No keyboard/mouse required. 
-- **Bundled driver**: `driver/mali-g29p1` — **Mali-G610 `libMaliVulkan.so.1` + `libmali.so` + `mali.json`, Vulkan 1.4.305** + `libmali_wrapper`, **proprietary ARM Mali binary**; plus `libmali-valhall-g610-g24p0-x11-wayland-gbm_1.9-5+...arm64.deb`. **MaliSX2** (`libvulkan_malisx2.so`, open-source Panfrost, Mesa) also tested/compared. **Not included game content.**
+- **30 FPS is only reached in KMSDRM fullscreen** (the only video mode that works reliably). Windowed X11 was tested and did not render live frames.
+- **~28-30 FPS at 1080p** with `LARECOMP_FPS=35` as margin (GPU-bound). **30 FPS at 720p**. 60 FPS is not guaranteed on this hardware.
+- Quality path: **SMAA + FSR3 + anisotropic 8**.
 
-### What was tested (and what wasn't)
-- **Tested game:** `Pokémon Sword 1.3.2 + DLCs`. **Only this** — **not** Shield, not other versions.
-- **Tested rendering:** `libmali` KMSDRM fullscreen (no glitch + life); MaliSX2 KMSDRM (glitch); `libmali` X11 + `libmali_wrapper` (windowed, no life); **720p/1080p**; `SMAA`+`FSR3`, `TAA`, `DLAA`(=TAA on non-RTX), `aniso 8/16`; `LARECOMP_FPS 30/35/60`; `FPS60`. **`aa=dlaa` not recommended on Mali** (needs RTX/NVIDIA).
-- **A/B tested** (`LARECOMP_CHAIN` instrumentation, `scripts/ab-chain.sh`): full chain **Maxwell→SPIR-V→Vulkan→G610→HDMI**, MaliSX2 vs libmali; `nvnSyncWait→rt_drain+renderer_flush`.
-- **My change:** `nvnSyncWait` (`objects.c`): `rt_drain()+renderer_flush()` default; `LARECOMP_SYNC_FLUSH=0` restores; + `LARECOMP_CHAIN`.
-- **NOT tested / known limits:** **Wayland** (no compositor; `weston` can't install on Panfork Mesa; use KMSDRM); other SoCs/distros; `Shield`; pure `1.9-5` deb as system driver (`dpkg -i`) — **actual tested driver is `/opt/mali-g29p1` g29p1**; blob X11-windowed (no life); **no game files / shader cache / logs shipped.**
+### Hardware
+- **Orange Pi 5 Pro**: Rockchip **RK3588S**, **Mali-G610 MP4**, 8 GB RAM (4 GB also tested).
+- CPU pinned to the 4 Cortex-A76 cores (`taskset -c 4-7`).
+- **HDMI 1080p**; **PS4 controller** (no keyboard/mouse needed).
+
+### Audio (fixed and confirmed)
+Audio comes out on **HDMI** (`rockchip-hdmi0` / `HDMI-1`):
+
+- `SDL_AUDIODRIVER=pipewire` with **`pipewire` + `pipewire-pulse` + `wireplumber`** running, and the HDMI sink set as default (`alsa_output.platform-hdmi0-sound.stereo-fallback`).
+- **`libSDL3` must be built with `SDL_ALSA=ON` and `SDL_PIPEWIRE=ON`** (the default SDL3 build can end up with only `disk`/`dummy` audio drivers).
+- `movie_audio = 1` in settings; `LARECOMP_AUDIO_GAIN` optionally adjusts gain.
+- On ALSA alone the 6-channel HDMI device was rejected (`hardware parameter failed`), which is why PipeWire is used.
+
+### Driver
+- **Bundled:** `driver/mali-g29p1` - Mali-G610 `libMaliVulkan.so.1` + `libmali.so` + `mali.json`, **Vulkan 1.4.305**, plus `libmali_wrapper`. This is a **proprietary ARM Mali binary**.
+- Also included: `libmali-valhall-g610-g24p0-x11-wayland-gbm` `.deb`.
+- **MaliSX2** (open-source Mesa/Panfrost) was built and compared, but `libmali` gave the glitch-free result.
 
 ### Linux tested
-- **Tested (Pi):** Orange Pi 5 Pro image **`orange-pi-6.1-rk35xx`** (6.1 rk35xx kernel), **Panfork Mesa `23.0.5-0ubuntu1~panfork`**, `lightdm` XFCE **X11** **and** **KMSDRM**, Armbian/Ubuntu-22.04-style; `pipewire`; `libmali-valhall-g610-g24p0-wayland-gbm 1.9-1` + `/opt/mali-g29p1` + `libmali_wrapper`; `rustc nightly` (for building **MaliSX2**, not required for `libmali`). 
-- **Tested (host):** **CachyOS** (build/fork/packaging). 
-- **Not tested:** **Wayland**, `weston`, other distros (`Arch`/`Fedora`/`Debian`/`Ubuntu` non-Orange), `RK3588` (non-S), other GPU, `nvngx`/RTX paths, `dpkg -i` system install of the newer `.deb`, macOS/Windows targets for this Mali path.
+- **Orange Pi 5 Pro**: `orange-pi-6.1-rk35xx` kernel, Panfork Mesa, Armbian/Ubuntu 22.04 style, `lightdm` (XFCE X11), KMSDRM, PipeWire.
+- **Build host**: CachyOS.
+- **Not tested**: Wayland, other SoCs/distros, Shield, other game versions.
 
 ### How to use
-1. **Build swsh-recomp** on aarch64 Linux (`make -j`, `SHADERC=-lshaderc_shared`, `DEPS=...`; needs SDL3, Vulkan, shaderc; `make gen` from **your own** Sword 1.3.2+DLCs dump; **nothing on /tmp**). 
-2. Supply **your own** legally owned `Pokémon Sword 1.3.2` + DLCs; put extracted romfs/exefs where swsh-recomp expects (see upstream `docs/`). **No game, keys, `extracted/`, `generated/`, shader cache, or logs are included.** 
-3. **`scripts/run-orangepi.sh`** (one instance; `lightdm` stopped + restored; `taskset -c 4-7`; uses **bundled `driver/mali-g29p1`** `VK_ICD_FILENAMES`; `SDL_VIDEODRIVER=kmsdrm`; `LARECOMP_WINDOW=1920x1080`; `LARECOMP_FPS=35`; `LARECOMP_FPS60=0`; `LARECOMP_SYNC_FLUSH=0`; `LARECOMP_VK_SUBS=128`; `LARECOMP_PASS_SKIP_BARRIER=1`; `LARECOMP_VK_UBO_DIRECT=1`; `LARECOMP_VK_PASS_RESTART=1`; `LARECOMP_NVN_BARRIER=0`; `LARECOMP_VK_OPT=1`; `LARECOMP_RENDER_THREAD=1`; `aa=smaa`+`upscaler=fsr3`+`aniso=8` via settings). 
-4. **Fullscreen always.** **One `lasrecomp` only; never two; no debugger (`gdb`) on a live instance.** PS4 walks. Keep save. 
+1. **Build** on aarch64 Linux: `make` (needs SDL3, Vulkan, shaderc; `SHADERC=-lshaderc_shared`, `DEPS=...`).
+2. Generate the game library from **your own** Sword 1.3.2 + DLCs dump (`make gen`). Nothing is shipped: no game, keys, `extracted/`, `generated/`, shader cache or logs.
+3. Run **`scripts/run-orangepi.sh`**: single instance, stops and restores `lightdm`, pins the A76 cores, uses the bundled driver, KMSDRM fullscreen, 1080p, `LARECOMP_FPS=35`, quality settings.
+4. Fullscreen only. **Never run two instances**, and don't attach a debugger to a live one. Saves are preserved.
 
-### Settings (quality) used
-720p/1080p; `render_height`; **`aa=smaa`**, `upscaler=fsr3`, `aniso=8`, `shadow_res`; `LARECOMP_FPS=35`, `LARECOMP_FPS60=0`, `LARECOMP_SYNC_FLUSH=0`, `LARECOMP_VK_SUBS=128`, `LARECOMP_PASS_SKIP_BARRIER=1`, `LARECOMP_VK_UBO_DIRECT=1`, `LARECOMP_VK_PASS_RESTART=1`, `LARECOMP_NVN_BARRIER=0`, `LARECOMP_VK_OPT=1`, `LARECOMP_RENDER_THREAD=1`. 
+### Settings used
+720p/1080p `render_height`, `aa=smaa`, `upscaler=fsr3`, `aniso=8`, `shadow_res`; `LARECOMP_FPS=35`, `LARECOMP_FPS60=0`, `LARECOMP_SYNC_FLUSH=0`, `LARECOMP_VK_SUBS=128`, `LARECOMP_PASS_SKIP_BARRIER=1`, `LARECOMP_VK_UBO_DIRECT=1`, `LARECOMP_VK_PASS_RESTART=1`, `LARECOMP_NVN_BARRIER=0`, `LARECOMP_VK_OPT=1`, `LARECOMP_RENDER_THREAD=1`.
 
 ### Changes vs upstream
-`nvnSyncWait` fix; `LARECOMP_CHAIN`; `nvnSyncWait`/`nvnQueuePresentTexture` notes; kmsdrm `libmali` fullscreen packaging + bundled driver + `scripts/run-orangepi.sh`; **`nvnSyncWait` recompile on Pi.** 
+- Renderer synchronization fix in `nvnSyncWait` (`runtime/nvn/objects.c`): drains the render thread and flushes the renderer by default; `LARECOMP_SYNC_FLUSH=0` restores the old behaviour.
+- `LARECOMP_CHAIN` instrumentation for A/B testing the full chain.
+- KMSDRM fullscreen packaging, bundled driver, launcher wrapper and `scripts/run-orangepi.sh`.
+- HDMI audio output configuration via PipeWire.
 
-### Copyright / legal
-- **No `Pokémon` game, ROM, `romfs`, `exefs`, keys, `extracted`, `generated`, shader cache, or debug logs.** **Sword 1.3.2 + DLCs must be yours.** 
-- Upstream swsh-recomp license preserved; **bundled Mali driver is proprietary ARM binary** (not relicensed here; check ARM Mali terms) / MaliSX2 Mesa (if used). **"Pokémon"/"Sword" are Nintendo/Creatures/GAME FREAK trademarks.** 
+### Legal
+- No Pokémon game, ROM, `romfs`, `exefs`, keys, `extracted`, `generated`, shader cache or debug logs are included. Sword 1.3.2 + DLCs must be yours.
+- Upstream license preserved. The bundled Mali driver is a proprietary ARM binary, not relicensed here - check ARM's terms.
+- "Pokémon" and "Sword" are trademarks of Nintendo / Creatures / GAME FREAK.
 
 ---
 
 ## Português (PT-BR)
 
 ### Status
-Em andamento, **já utilizável.** Overworld jogável **1080p fullscreen KMSDRM**, **sem glitches visuais** no driver `libmali`, áudio capaz, **PS4** funcionando. **Não promete 60 FPS:** neste hardware ~**28-30 FPS em 1080p** (GPU limitado, custo por draw), `LARECOMP_FPS=35` de margem; **30 FPS em 720p** alcançado; FSR3+SMAA sem perder qualidade; otimização em código pra 30/60 segue. Verificado numericamente + na tela, sem auditar cada quadro.
+Em andamento, já utilizável. Overworld em **1080p fullscreen** **sem glitches visuais** no driver `libmali`, **com áudio** e **controle PS4** funcionando.
 
-### Hardware usado
-- **Orange Pi 5 Pro**: **Rockchip RK3588S**, **Mali-G610 MP4 (Valhall)**, 8GB (4GB testado). 
-- CPU **nos 4 A76 fortes** (`taskset -c 4-7`; não os A55). **HDMI 1080p** (1080p + 720p em 1920x1200; DP não testado). **Controle PS4**, `LARECOMP_NO_USER_INPUT=0`. Sem teclado/mouse. 
-- **Driver incluído**: `driver/mali-g29p1` — `libMaliVulkan.so.1`+`libmali.so`+`mali.json`, **Vulkan 1.4.305** + `libmali_wrapper`, **binário proprietário ARM Mali**; +`.deb libmali-valhall-g610-g24p0-x11-wayland-gbm 1.9-5`. **MaliSX2** open-source testado/comparado. **Sem conteúdo de jogo.**
+- **30 FPS só é alcançado em KMSDRM fullscreen** (único modo de vídeo que funciona de forma confiável). X11 em janela foi testado e não rendeu quadros.
+- **~28-30 FPS em 1080p** com `LARECOMP_FPS=35` de margem (limitado pela GPU). **30 FPS em 720p**. 60 FPS não é garantido neste hardware.
+- Qualidade: **SMAA + FSR3 + anisotrópico 8**.
 
-### Testado / não testado
-- **Jogo:** `Pokémon Sword 1.3.2 + DLCs`. **Só isso**; não Shield, não outras versões. 
-- **Render:** `libmali` KMSDRM fullscreen; MaliSX2; `libmali` X11; 720p/1080p; `SMAA`+`FSR3`, `TAA`, `DLAA`, `aniso 8/16`; `fps 30/35/60`, `FPS60`. **`aa=dlaa` não recomendado na Mali** (precisa RTX/NVIDIA). **A/B** `LARECOMP_CHAIN`, `ab-chain.sh`, cadeia `Maxwell→SPIR-V→Vulkan→G610→HDMI`. 
-- **Mudança:** `nvnSyncWait` + `renderer_flush`, `SYNC_FLUSH=0`, `LARECOMP_CHAIN`. 
-- **Não testado:** **Wayland** (`weston` não instala no Panfork; KMSDRM); outros SoCs/distros; Shield; `dpkg -i` da `.deb` nova (driver real testado = `/opt/mali-g29p1`); X11 com janela; **sem jogo/cache/logs.**
+### Hardware
+- **Orange Pi 5 Pro**: Rockchip **RK3588S**, **Mali-G610 MP4**, 8 GB RAM (4 GB também testado).
+- CPU fixada nos 4 núcleos Cortex-A76 (`taskset -c 4-7`).
+- **HDMI 1080p**; **controle PS4** (sem teclado/mouse).
 
-### Sistema Linux
-- **Testado (Pi):** `orange-pi-6.1-rk35xx`, **Panfork Mesa**, `lightdm` XFCE X11 + KMSDRM, Ubuntu/Armbian 22.04, `pipewire`, `libmali...1.9-1`, `/opt/mali-g29p1`, `libmali_wrapper`, `rustc nightly`. **Host:** **CachyOS**. 
-- **Não testado:** Wayland, `weston`, outras distros, RK3588 não-S, outra GPU, `dpkg -i`, macOS/Windows nesta rota Mali.
+### Áudio (corrigido e confirmado)
+O som sai pelo **HDMI** (`rockchip-hdmi0` / `HDMI-1`):
+
+- `SDL_AUDIODRIVER=pipewire` com **`pipewire` + `pipewire-pulse` + `wireplumber`** rodando, e o sink HDMI como padrão (`alsa_output.platform-hdmi0-sound.stereo-fallback`).
+- **`libSDL3` precisa ser compilada com `SDL_ALSA=ON` e `SDL_PIPEWIRE=ON`** (a build padrão pode ficar só com áudio `disk`/`dummy`).
+- `movie_audio = 1`; `LARECOMP_AUDIO_GAIN` ajusta o ganho.
+- Só com ALSA o dispositivo HDMI de 6 canais era rejeitado (`hardware parameter failed`), por isso PipeWire.
+
+### Driver
+- **Incluído:** `driver/mali-g29p1` - `libMaliVulkan.so.1` + `libmali.so` + `mali.json`, **Vulkan 1.4.305**, + `libmali_wrapper`. **Binário proprietário ARM Mali.**
+- Também incluso: `.deb libmali-valhall-g610-g24p0-x11-wayland-gbm`.
+- **MaliSX2** (Mesa/Panfrost open-source) foi compilado e comparado, mas o `libmali` deu o resultado sem glitches.
+
+### Linux testado
+- **Orange Pi 5 Pro**: kernel `orange-pi-6.1-rk35xx`, Panfork Mesa, estilo Armbian/Ubuntu 22.04, `lightdm` (XFCE X11), KMSDRM, PipeWire.
+- **Host de build**: CachyOS.
+- **Não testado**: Wayland, outros SoCs/distros, Shield, outras versões do jogo.
 
 ### Como usar
-1. **Build no aarch64** (`make`, `SHADERC=-lshaderc_shared`, `DEPS`, SDL3/Vulkan/shaderc, `make gen` da **sua** cópia Sword 1.3.2+DLCs; nada em `/tmp`). 
-2. **Sua** `Pokémon Sword 1.3.2` + DLCs legal; romfs/exefs onde o swsh-recomp espera. **Sem jogo/keys/`extracted`/`generated`/cache/logs.** 
-3. **`scripts/run-orangepi.sh`** (uma instância; `lightdm` pausado+restaurado; `taskset -c4-7`; **driver `driver/mali-g29p1`** `VK_ICD_FILENAMES`; `kmsdrm`; `LARECOMP_WINDOW=1920x1080`; `LARECOMP_FPS=35`; `LARECOMP_FPS60=0`; `SYNC_FLUSH=0`; `SUBS=128`; `PASS_SKIP_BARRIER=1`; `UBO_DIRECT=1`; `PASS_RESTART=1`; `NVN_BARRIER=0`; `VK_OPT=1`; `RENDER_THREAD=1`; `aa=smaa`+`fsr3`+`aniso=8`). 
-4. **Sempre fullscreen. Uma instância; nunca 2; sem `gdb`.** PS4 anda. Save preservado. 
+1. **Compile** no aarch64 Linux: `make` (SDL3, Vulkan, shaderc; `SHADERC=-lshaderc_shared`, `DEPS=...`).
+2. Gere a biblioteca do jogo da **sua própria** cópia Sword 1.3.2 + DLCs (`make gen`). Nada é distribuído: sem jogo, keys, `extracted/`, `generated/`, cache ou logs.
+3. Rode **`scripts/run-orangepi.sh`**: uma instância, pausa/restaura o `lightdm`, fixa os A76, usa o driver incluído, KMSDRM fullscreen, 1080p, `LARECOMP_FPS=35`, qualidade.
+4. Sempre fullscreen. **Nunca duas instâncias**, e sem debugger na sessão viva. Saves preservados.
 
-### Qualidade
-720p/1080p, `render_height`, `aa=smaa`, `upscaler=fsr3`, `aniso=8`, `shadow_res`, knobs `LARECOMP_*`. 
+### Configurações usadas
+720p/1080p `render_height`, `aa=smaa`, `upscaler=fsr3`, `aniso=8`, `shadow_res`; `LARECOMP_FPS=35`, `LARECOMP_FPS60=0`, `LARECOMP_SYNC_FLUSH=0`, `LARECOMP_VK_SUBS=128`, `LARECOMP_PASS_SKIP_BARRIER=1`, `LARECOMP_VK_UBO_DIRECT=1`, `LARECOMP_VK_PASS_RESTART=1`, `LARECOMP_NVN_BARRIER=0`, `LARECOMP_VK_OPT=1`, `LARECOMP_RENDER_THREAD=1`.
 
 ### Mudanças vs upstream
-`nvnSyncWait`, `LARECOMP_CHAIN`, pacote kmsdrm `libmali` + driver incluído + `run-orangepi.sh`, recompilar no Pi. 
+- Correção de sincronização em `nvnSyncWait` (`runtime/nvn/objects.c`): por padrão drena a render thread e dá flush no renderer; `LARECOMP_SYNC_FLUSH=0` volta ao comportamento antigo.
+- Instrumentação `LARECOMP_CHAIN` para A/B da cadeia completa.
+- Empacotamento KMSDRM fullscreen, driver incluído, launcher e `scripts/run-orangepi.sh`.
+- Configuração de áudio HDMI via PipeWire.
 
 ### Direitos
-Sem Pokémon/ROM/jogo/keys/`extracted`/`generated`/cache/logs. **Sword 1.3.2+DLCs sua.** licença upstream preservada; **driver Mali binário proprietário ARM** (não relicenciado; ver ARM); MaliSX2 Mesa. **Pokémon/Sword marcas Nintendo/Creatures/GAME FREAK.** 
-
----
-
-### Build MaliSX2 (optional, compared; not the libmali path)
-rustup nightly + rustfmt; `ninja -C build`; clean stale `.rlib`; nothing in `/tmp`. **Not required for `libmali`.**
+- Sem jogo/ROM/`romfs`/`exefs`/keys/`extracted`/`generated`/cache/logs. **Sword 1.3.2 + DLCs precisam ser suas.**
+- Licença upstream preservada. O driver Mali incluído é binário proprietário da ARM, não relicenciado aqui - verifique os termos da ARM.
+- "Pokémon" e "Sword" são marcas de Nintendo / Creatures / GAME FREAK.
